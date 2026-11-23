@@ -1,0 +1,6 @@
+{
+  "name": "FrameCut",
+  "description": "AI video clipping studio that turns long videos and URLs into titled, ready-to-share clips under 5 minutes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

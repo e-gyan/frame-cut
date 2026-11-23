@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Catch-all default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.uid is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'email', 'photoUrl',
+          'driveRootFolderId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isBoundedString(data.displayName, 1, 160)
+        && isBoundedString(data.email, 3, 254)
+        && isOptionalBoundedString(data, 'photoUrl', 2048)
+        && isOptionalBoundedString(data, 'driveRootFolderId', 256)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectRecord(data, userId, projectId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'sourceType', 'stage',
+          'durationSec', 'clipsCount', 'clipsJson', 'preferencesJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'sourceType', 'sourceUrl', 'stage',
+          'durationSec', 'thumbnailUrl', 'authorName', 'youtubeVideoId',
+          'clipsCount', 'clipsJson', 'preferencesJson',
+          'driveFolderId', 'driveFolderUrl', 'driveSyncedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == projectId
+        && data.ownerId == userId
+        && isBoundedString(data.title, 1, 240)
+        && data.sourceType in ['upload', 'youtube', 'direct_url', 'transcript']
+        && isOptionalBoundedString(data, 'sourceUrl', 2048)
+        && data.stage in ['queued', 'ingesting', 'analyzing', 'rendering', 'paused', 'stopped', 'ready', 'error']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+        && isOptionalBoundedString(data, 'thumbnailUrl', 2048)
+        && isOptionalBoundedString(data, 'authorName', 160)
+        && isOptionalBoundedString(data, 'youtubeVideoId', 64)
+        && data.clipsCount is number && data.clipsCount >= 0 && data.clipsCount <= 100
+        && isBoundedString(data.clipsJson, 2, 450000)
+        && isBoundedString(data.preferencesJson, 2, 4096)
+        && isOptionalBoundedString(data, 'driveFolderId', 256)
+        && isOptionalBoundedString(data, 'driveFolderUrl', 2048)
+        && isOptionalBoundedString(data, 'driveSyncedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannelRecord(data, userId, channelId) {
+      return data.keys().hasAll([
+          'channelId', 'ownerId', 'title', 'channelUrl', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'channelId', 'ownerId', 'title', 'handle', 'channelUrl',
+          'thumbnailUrl', 'subscriberText', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.channelId == channelId
+        && data.ownerId == userId
+        && isBoundedString(data.title, 1, 200)
+        && isOptionalBoundedString(data, 'handle', 120)
+        && isBoundedString(data.channelUrl, 8, 2048)
+        && isOptionalBoundedString(data, 'thumbnailUrl', 2048)
+        && isOptionalBoundedString(data, 'subscriberText', 80)
+        && isBoundedString(data.addedAt, 4, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishRecord(data, userId, publishId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'youtubeVideoId', 'youtubeWatchUrl', 'youtubeStudioUrl',
+          'channelTitle', 'title', 'privacyStatus', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'youtubeVideoId', 'youtubeWatchUrl', 'youtubeStudioUrl',
+          'channelTitle', 'title', 'privacyStatus', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == publishId
+        && data.ownerId == userId
+        && isBoundedString(data.youtubeVideoId, 3, 64)
+        && isBoundedString(data.youtubeWatchUrl, 8, 2048)
+        && isBoundedString(data.youtubeStudioUrl, 8, 2048)
+        && isBoundedString(data.channelTitle, 1, 200)
+        && isBoundedString(data.title, 1, 200)
+        && data.privacyStatus in ['public', 'unlisted', 'private']
+        && isBoundedString(data.publishedAt, 4, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'email', 'photoUrl', 'driveRootFolderId', 'updatedAt'
+        ])
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /projects/{projectId} {
+        allow get: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && isValidProjectRecord(request.resource.data, userId, projectId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidProjectRecord(request.resource.data, userId, projectId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'sourceType', 'sourceUrl', 'stage', 'durationSec',
+            'thumbnailUrl', 'authorName', 'youtubeVideoId', 'clipsCount',
+            'clipsJson', 'preferencesJson', 'driveFolderId', 'driveFolderUrl',
+            'driveSyncedAt', 'updatedAt'
+          ])
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /channels/{channelId} {
+        allow get: if isValidId(userId)
+          && isValidId(channelId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(channelId)
+          && isOwner(userId)
+          && isValidChannelRecord(request.resource.data, userId, channelId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(channelId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidChannelRecord(request.resource.data, userId, channelId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'handle', 'channelUrl', 'thumbnailUrl',
+            'subscriberText', 'addedAt', 'updatedAt'
+          ])
+          && request.resource.data.channelId == resource.data.channelId
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isValidId(userId)
+          && isValidId(channelId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+
+      match /publishes/{publishId} {
+        allow get: if isValidId(userId)
+          && isValidId(publishId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+        allow list: if isValidId(userId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(publishId)
+          && isOwner(userId)
+          && isValidPublishRecord(request.resource.data, userId, publishId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(publishId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid
+          && isValidPublishRecord(request.resource.data, userId, publishId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'privacyStatus', 'channelTitle', 'updatedAt'
+          ])
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isValidId(userId)
+          && isValidId(publishId)
+          && isOwner(userId)
+          && (resource == null || resource.data.ownerId == request.auth.uid);
+      }
+    }
+  }
+}

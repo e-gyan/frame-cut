@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile and Drive root metadata for a signed-in FrameCut user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "driveRootFolderId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "SavedProjectRecord": {
+      "title": "SavedProjectRecord",
+      "description": "Cloud-synced FrameCut video project metadata, clip summaries, and Google Drive links.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["upload", "youtube", "direct_url", "transcript"] },
+        "sourceUrl": { "type": "string" },
+        "stage": { "type": "string" },
+        "durationSec": { "type": "number" },
+        "thumbnailUrl": { "type": "string" },
+        "authorName": { "type": "string" },
+        "youtubeVideoId": { "type": "string" },
+        "clipsCount": { "type": "number" },
+        "clipsJson": { "type": "string" },
+        "preferencesJson": { "type": "string" },
+        "driveFolderId": { "type": "string" },
+        "driveFolderUrl": { "type": "string" },
+        "driveSyncedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "sourceType", "stage", "durationSec", "clipsCount", "clipsJson", "preferencesJson", "createdAt", "updatedAt"]
+    },
+    "SavedChannelRecord": {
+      "title": "SavedChannelRecord",
+      "description": "Saved YouTube channel bookmark synced across a user's devices.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "handle": { "type": "string" },
+        "channelUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "subscriberText": { "type": "string" },
+        "addedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "ownerId", "title", "channelUrl", "addedAt", "createdAt", "updatedAt"]
+    },
+    "SavedPublishRecord": {
+      "title": "SavedPublishRecord",
+      "description": "Record of a clip published to YouTube Creator Studio by the user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "youtubeVideoId": { "type": "string" },
+        "youtubeWatchUrl": { "type": "string" },
+        "youtubeStudioUrl": { "type": "string" },
+        "channelTitle": { "type": "string" },
+        "title": { "type": "string" },
+        "privacyStatus": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "publishedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "youtubeVideoId", "youtubeWatchUrl", "youtubeStudioUrl", "channelTitle", "title", "privacyStatus", "publishedAt", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and Google Drive root folder reference."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/SavedProjectRecord" },
+      "description": "Owner-only synced FrameCut projects and generated clip summaries."
+    },
+    "/users/{userId}/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/SavedChannelRecord" },
+      "description": "Owner-only saved YouTube channels."
+    },
+    "/users/{userId}/publishes/{publishId}": {
+      "schema": { "$ref": "#/entities/SavedPublishRecord" },
+      "description": "Owner-only YouTube Creator Studio publish history."
+    }
+  }
+}

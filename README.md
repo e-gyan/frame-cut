@@ -1,6 +1,6 @@
 # FrameCut - Intelligent Video Clipping and Social Distribution Studio (PWA)
 
-**Version:** `1.0.0`
+**Version:** `1.1.0`
 
 FrameCut is an installable Progressive Web App (PWA) and full-stack media studio that turns long-form videos, video URLs, and transcripts into focused, content-named clips under 5 minutes. It combines AI clip discovery, synced transcripts, live pipeline controls, and high-quality `.mp4` exports with embedded `.srt` subtitles for WhatsApp, YouTube, and social platforms.
 
@@ -254,5 +254,10 @@ FrameCut follows Semantic Versioning (`MAJOR.MINOR.PATCH`) tracked in `package.j
 | `src/App.tsx` | Added `Minimal` thinking level label support to the Studio post-generation usage summary bar. |
 | `package.json` | Initialized Semantic Versioning at `1.0.0`. |
 | `README.md` | Added concise Features, Functionalities, and Versioning sections; standardized writing style without ampersands or em-dashes. |
+| `server/config/constants.ts` | Added `STORAGE_DIR` and `MAX_FFMPEG_CONCURRENCY` environment variable overrides for cloud deployment. |
+| `package.json` | Bumped version to `1.1.0`, moved `tsx` to runtime dependencies, and updated `start` script for production. |
+| `Dockerfile` | Added multi-stage Node 22 + FFmpeg production container build for Render deployment. |
+| `.dockerignore` | Excluded local artifacts, git metadata, and environment files from Docker build context. |
+| `render.yaml` | Added Render Blueprint defining Docker Web Service, `/api/health` check, 20 GB persistent disk at `/app/storage`, and environment variables. |
 
 

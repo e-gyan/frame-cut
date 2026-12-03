@@ -3,7 +3,9 @@ import fs from 'node:fs';
 
 export const SERVER_PORT = Number(process.env.PORT || 3000);
 
-export const STORAGE_ROOT = path.resolve(process.cwd(), 'storage');
+export const STORAGE_ROOT = process.env.STORAGE_DIR
+  ? path.resolve(process.env.STORAGE_DIR)
+  : path.resolve(process.cwd(), 'storage');
 export const SOURCES_DIR = path.join(STORAGE_ROOT, 'sources');
 export const CLIPS_DIR = path.join(STORAGE_ROOT, 'clips');
 export const THUMBNAILS_DIR = path.join(STORAGE_ROOT, 'thumbnails');
@@ -13,7 +15,11 @@ export const PUBLISH_HISTORY_FILE_PATH = path.join(STORAGE_ROOT, 'publish-histor
 
 export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const MAX_REMOTE_VIDEO_BYTES = 450 * 1024 * 1024; // 450 MB
-export const MAX_FFMPEG_CONCURRENCY = 6;
+const parsedConcurrency = Number(process.env.MAX_FFMPEG_CONCURRENCY);
+export const MAX_FFMPEG_CONCURRENCY =
+  Number.isFinite(parsedConcurrency) && parsedConcurrency >= 1
+    ? Math.min(8, Math.floor(parsedConcurrency))
+    : 6;
 
 export const SUPPORTED_VIDEO_MIME_TYPES = new Set([
   'video/mp4',

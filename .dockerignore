@@ -1,0 +1,11 @@
+node_modules
+dist
+storage
+.git
+.env
+.env.local
+.env.*.local
+*.log
+README.md
+security_spec.md
+firestore.rules.test.ts

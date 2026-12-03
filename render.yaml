@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: framecut-studio
+    runtime: docker
+    plan: standard
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: framecut-storage
+      mountPath: /app/storage
+      sizeGB: 20
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STORAGE_DIR
+        value: /app/storage
+      - key: MAX_FFMPEG_CONCURRENCY
+        value: "4"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APP_URL
+        sync: false

@@ -7,14 +7,19 @@ import type {
   AddMoreClipsRequest,
   ClipPreferences,
   ClipTone,
+  GeminiModelId,
+  GeminiThinkingLevel,
   PipelineEvent,
   UpdateClipRequest,
   VideoProject,
 } from '../../shared/types.ts';
 import {
   ALL_CLIP_TONES,
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_MODEL_OPTIONS,
   MAX_CLIP_DURATION_SECONDS,
   MIN_CLIP_DURATION_SECONDS,
+  resolveCompatibleThinkingLevel,
 } from '../../shared/types.ts';
 import {
   CLIPS_DIR,
@@ -60,6 +65,14 @@ const uploadMiddleware = multer({
 });
 
 const VALID_TONES = new Set<ClipTone>(ALL_CLIP_TONES);
+const VALID_MODELS = new Set<GeminiModelId>(GEMINI_MODEL_OPTIONS.map((m) => m.id));
+const VALID_THINKING_LEVELS = new Set<GeminiThinkingLevel>([
+  'MINIMAL',
+  'LOW',
+  'MEDIUM',
+  'HIGH',
+  'XHIGH',
+]);
 
 function sanitizeTones(rawTones: unknown, rawSingleTone?: unknown): ClipTone[] {
   const collected: ClipTone[] = [];
@@ -97,6 +110,16 @@ function sanitizePreferences(raw: unknown): ClipPreferences {
           ['youtube_shorts', 'tiktok', 'instagram_reels', 'linkedin', 'x'].includes(p)
       )
     : [];
+  const geminiModel: GeminiModelId =
+    typeof input.geminiModel === 'string' && VALID_MODELS.has(input.geminiModel as GeminiModelId)
+      ? (input.geminiModel as GeminiModelId)
+      : DEFAULT_GEMINI_MODEL;
+  const rawThinking =
+    typeof input.thinkingLevel === 'string' &&
+    VALID_THINKING_LEVELS.has(input.thinkingLevel as GeminiThinkingLevel)
+      ? (input.thinkingLevel as GeminiThinkingLevel)
+      : undefined;
+  const thinkingLevel = resolveCompatibleThinkingLevel(geminiModel, rawThinking);
 
   return {
     clipCountMode,
@@ -107,6 +130,8 @@ function sanitizePreferences(raw: unknown): ClipPreferences {
     tone: tones[0],
     tones,
     focusPrompt: typeof input.focusPrompt === 'string' ? input.focusPrompt.slice(0, 400) : '',
+    geminiModel,
+    thinkingLevel,
   };
 }
 
@@ -397,7 +422,7 @@ projectsRouter.post('/:id/clips/more', async (req, res) => {
       ? sanitizeTones(body.tones)
       : undefined;
 
-    const addedClips = await generateAdditionalClipsWithGemini({
+    const { clips: addedClips, generationStats } = await generateAdditionalClipsWithGemini({
       project,
       count,
       focusPrompt: body.focusPrompt,
@@ -417,6 +442,7 @@ projectsRouter.post('/:id/clips/more', async (req, res) => {
     const updatedProject = await projectStore.updateProject(project.id, (p) => ({
       ...p,
       clips: [...p.clips, ...addedClips],
+      generationStats,
     }));
 
     // Kick off non-blocking preview MP4 render for newly added clips if local source exists

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Loader2, Plus, X } from 'lucide-react';
+import { Check, Link2, Loader2, Plus, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
   AddMoreClipsRequest,
@@ -13,11 +13,13 @@ import {
   parseTimecode,
   validateClipBounds,
 } from '../utils/time.ts';
+import { buildYouTubeExactCutUrl } from '../utils/youtube.ts';
 
 interface ClipListProps {
   clips: VideoClip[];
   activeClipId: string;
   fallbackThumbnailUrl?: string;
+  youtubeVideoId?: string | null;
   onSelectClip: (clipId: string) => void;
   onRequestMoreClips: (payload: AddMoreClipsRequest) => Promise<void>;
 }
@@ -34,6 +36,7 @@ export const ClipList: React.FC<ClipListProps> = ({
   clips,
   activeClipId,
   fallbackThumbnailUrl,
+  youtubeVideoId,
   onSelectClip,
   onRequestMoreClips,
 }) => {
@@ -46,6 +49,21 @@ export const ClipList: React.FC<ClipListProps> = ({
   const [customEnd, setCustomEnd] = useState('');
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const [copiedClipLinkId, setCopiedClipLinkId] = useState<string | null>(null);
+
+  const handleQuickCopyYouTubeLink = async (
+    e: React.MouseEvent,
+    clip: VideoClip
+  ) => {
+    e.stopPropagation();
+    if (!youtubeVideoId) return;
+    const url = buildYouTubeExactCutUrl(youtubeVideoId, clip.startSec, clip.endSec);
+    await navigator.clipboard.writeText(url);
+    setCopiedClipLinkId(clip.id);
+    setTimeout(() => {
+      setCopiedClipLinkId((curr) => (curr === clip.id ? null : curr));
+    }, 1800);
+  };
 
   const handleGenerateMore = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,10 +288,17 @@ export const ClipList: React.FC<ClipListProps> = ({
             : fallbackThumbnailUrl;
 
           return (
-            <button
+            <div
               key={clip.id}
-              type="button"
+              role="button"
+              tabIndex={0}
               onClick={() => onSelectClip(clip.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectClip(clip.id);
+                }
+              }}
               className={`group w-full text-left p-3.5 sm:p-4 flex items-start gap-3 transition-colors cursor-pointer ${
                 isActive ? 'bg-blue-50/75' : 'hover:bg-slate-50/90'
               }`}
@@ -294,13 +319,35 @@ export const ClipList: React.FC<ClipListProps> = ({
               </div>
 
               <div className="min-w-0 flex-1">
-                <p
-                  className={`text-sm font-semibold leading-snug line-clamp-2 transition-colors ${
-                    isActive ? 'text-blue-700' : 'text-slate-900 group-hover:text-blue-700'
-                  }`}
-                >
-                  {clip.index}. {clip.title}
-                </p>
+                <div className="flex items-start justify-between gap-1.5">
+                  <p
+                    className={`text-sm font-semibold leading-snug line-clamp-2 transition-colors ${
+                      isActive ? 'text-blue-700' : 'text-slate-900 group-hover:text-blue-700'
+                    }`}
+                  >
+                    {clip.index}. {clip.title}
+                  </p>
+
+                  {youtubeVideoId && (
+                    <button
+                      type="button"
+                      title="Copy exact YouTube cut link"
+                      aria-label={`Copy exact YouTube cut link for ${clip.title}`}
+                      onClick={(e) => void handleQuickCopyYouTubeLink(e, clip)}
+                      className={`p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
+                        copiedClipLinkId === clip.id
+                          ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                          : 'text-slate-400 hover:text-red-600 bg-white border-transparent hover:border-slate-200'
+                      }`}
+                    >
+                      {copiedClipLinkId === clip.id ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-1 tabular-nums">
                   <span className="font-mono">
@@ -318,7 +365,7 @@ export const ClipList: React.FC<ClipListProps> = ({
                   </p>
                 )}
               </div>
-            </button>
+            </div>
           );
         })}
       </div>

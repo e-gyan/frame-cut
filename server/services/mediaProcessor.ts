@@ -161,6 +161,9 @@ function buildAspectFilter(
   if (aspectRatio === '1:1') {
     return 'scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080,setsar=1';
   }
+  if (!highQuality && Math.abs(sourceWidth / sourceHeight - 16 / 9) < 0.08 && sourceWidth <= 1280) {
+    return null;
+  }
   return highQuality
     ? 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1'
     : 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1';
@@ -224,12 +227,16 @@ export async function renderVideoClip(options: {
   }
 
   ffmpegArgs.push(
+    '-threads',
+    '0',
     '-c:v',
     'libx264',
     '-preset',
     'ultrafast',
+    '-tune',
+    'fastdecode',
     '-crf',
-    '23',
+    '24',
     '-pix_fmt',
     'yuv420p'
   );

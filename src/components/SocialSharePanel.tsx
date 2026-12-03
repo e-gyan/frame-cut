@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Link2,
   Loader2,
   MessageCircle,
   Share2,
@@ -27,7 +28,12 @@ import {
   updateClip,
 } from '../services/api.ts';
 import { ensureGoogleAccessToken } from '../services/googleAuth.ts';
-import { formatDurationLabel, formatFileSize } from '../utils/time.ts';
+import { formatDurationLabel, formatFileSize, formatTimecode } from '../utils/time.ts';
+import {
+  buildYouTubeExactCutUrl,
+  buildYouTubeWatchAtStartUrl,
+  resolveProjectYouTubeVideoId,
+} from '../utils/youtube.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 
 interface SocialSharePanelProps {
@@ -70,6 +76,8 @@ export const SocialSharePanel: React.FC<SocialSharePanelProps> = ({
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+  const [ytLinkMode, setYtLinkMode] = useState<'exact' | 'watch'>('exact');
+  const [copiedYtLink, setCopiedYtLink] = useState(false);
 
   useEffect(() => {
     setSelectedPlatform(clip.recommendedPlatform);
@@ -234,8 +242,26 @@ export const SocialSharePanel: React.FC<SocialSharePanelProps> = ({
     }
   };
 
+  const youtubeVideoId = resolveProjectYouTubeVideoId(project);
+  const youtubeExactCutUrl = youtubeVideoId
+    ? buildYouTubeExactCutUrl(youtubeVideoId, clip.startSec, clip.endSec)
+    : null;
+  const youtubeWatchStartUrl = youtubeVideoId
+    ? buildYouTubeWatchAtStartUrl(youtubeVideoId, clip.startSec)
+    : null;
+  const activeYouTubeShareUrl =
+    ytLinkMode === 'exact' ? youtubeExactCutUrl : youtubeWatchStartUrl;
+
+  const handleCopyYouTubeLink = async () => {
+    if (!activeYouTubeShareUrl) return;
+    await navigator.clipboard.writeText(activeYouTubeShareUrl);
+    setCopiedYtLink(true);
+    setTimeout(() => setCopiedYtLink(false), 1800);
+  };
+
   const handleShareNative = async () => {
-    const shareUrl = `${window.location.origin}/#project=${project.id}&clip=${clip.id}`;
+    const shareUrl =
+      activeYouTubeShareUrl || `${window.location.origin}/#project=${project.id}&clip=${clip.id}`;
     if (navigator.share) {
       try {
         await navigator.share({
@@ -255,7 +281,12 @@ export const SocialSharePanel: React.FC<SocialSharePanelProps> = ({
 
   const shareUrl = `${window.location.origin}/#project=${project.id}&clip=${clip.id}`;
   const encodedText = encodeURIComponent(`${title}\n\n${fullPostText}`);
-  const encodedUrl = encodeURIComponent(project.sourceUrl || shareUrl);
+  const encodedUrl = encodeURIComponent(activeYouTubeShareUrl || project.sourceUrl || shareUrl);
+  const instantWhatsAppYouTubeUrl = activeYouTubeShareUrl
+    ? `https://wa.me/?text=${encodeURIComponent(
+        `*${title}* (${formatTimecode(clip.startSec)}–${formatTimecode(clip.endSec)})\n\n${fullPostText}\n\n${activeYouTubeShareUrl}`
+      )}`
+    : null;
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 sm:space-y-5">
@@ -380,6 +411,87 @@ export const SocialSharePanel: React.FC<SocialSharePanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Exact YouTube Cut Link Sharing */}
+      {activeYouTubeShareUrl && (
+        <div className="pt-4 border-t border-slate-200 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-800 inline-flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-red-600" />
+              YouTube cut link
+            </span>
+            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+              {formatTimecode(clip.startSec)}–{formatTimecode(clip.endSec)} ·{' '}
+              {formatDurationLabel(clip.durationSec)}
+            </span>
+          </div>
+
+          <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-slate-200/70 w-full">
+            <button
+              type="button"
+              onClick={() => setYtLinkMode('exact')}
+              className={`flex-1 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                ytLinkMode === 'exact'
+                  ? 'bg-white text-slate-950 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Exact cut (stops at end)
+            </button>
+            <button
+              type="button"
+              onClick={() => setYtLinkMode('watch')}
+              className={`flex-1 py-1.5 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                ytLinkMode === 'watch'
+                  ? 'bg-white text-slate-950 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              YouTube app (start time)
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              readOnly
+              value={activeYouTubeShareUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              aria-label="YouTube clip link"
+              className="min-w-0 flex-1 px-2.5 py-1.5 text-[11px] font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <button
+              type="button"
+              onClick={handleCopyYouTubeLink}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 active:scale-[0.97] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copiedYtLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedYtLink ? 'Copied' : 'Copy'}
+            </button>
+            <a
+              href={activeYouTubeShareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open YouTube cut link"
+              className="inline-flex items-center justify-center p-1.5 text-slate-600 hover:text-slate-950 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          {instantWhatsAppYouTubeUrl && (
+            <a
+              href={instantWhatsAppYouTubeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Share YouTube Cut Link on WhatsApp
+            </a>
+          )}
+        </div>
+      )}
 
       {/* Google Drive Cloud Backup (.mp4 + .srt organized by Project) */}
       <div className="pt-4 border-t border-slate-200 space-y-2.5">

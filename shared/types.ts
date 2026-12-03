@@ -50,6 +50,51 @@ export const ALL_CLIP_TONES: ClipTone[] = [
   'contrarian',
 ];
 
+export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+
+export type GeminiThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+
+export interface GeminiModelOption {
+  id: GeminiModelId;
+  label: string;
+  summary: string;
+  supportedThinkingLevels: GeminiThinkingLevel[];
+  defaultThinkingLevel: GeminiThinkingLevel;
+}
+
+export const DEFAULT_GEMINI_MODEL: GeminiModelId = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_THINKING_LEVEL: GeminiThinkingLevel = 'MEDIUM';
+
+export const GEMINI_MODEL_OPTIONS: GeminiModelOption[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Flash',
+    summary: 'Balanced speed & editorial precision',
+    supportedThinkingLevels: ['LOW', 'MEDIUM', 'HIGH', 'XHIGH'],
+    defaultThinkingLevel: 'MEDIUM',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite',
+    summary: 'Fastest turnaround & lowest token use',
+    supportedThinkingLevels: ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'],
+    defaultThinkingLevel: 'MEDIUM',
+  },
+];
+
+export function resolveCompatibleThinkingLevel(
+  model: GeminiModelId,
+  requested?: GeminiThinkingLevel
+): GeminiThinkingLevel {
+  const option =
+    GEMINI_MODEL_OPTIONS.find((m) => m.id === model) || GEMINI_MODEL_OPTIONS[0];
+  if (!requested) return option.defaultThinkingLevel;
+  if (option.supportedThinkingLevels.includes(requested)) return requested;
+  if (requested === 'XHIGH') return 'HIGH';
+  if (requested === 'MINIMAL') return 'LOW';
+  return option.defaultThinkingLevel;
+}
+
 export interface ClipPreferences {
   /** 'auto' lets the producer AI decide optimal segment count; numeric sets target count */
   clipCountMode: 'auto' | 'custom';
@@ -66,6 +111,10 @@ export interface ClipPreferences {
   tones?: ClipTone[];
   /** Optional creative brief or topic focus from the user */
   focusPrompt: string;
+  /** Selected Gemini model for generation */
+  geminiModel?: GeminiModelId;
+  /** Selected reasoning effort / thinking level */
+  thinkingLevel?: GeminiThinkingLevel;
 }
 
 export interface IngestDraft {
@@ -172,6 +221,30 @@ export interface VideoMetadata {
   thumbnailUrl?: string;
 }
 
+export interface PipelineProgressMeta {
+  startedAt: string;
+  stageStartedAt: string;
+  estimatedRemainingSec?: number;
+  discoveredClipTitles?: string[];
+  renderedClipsCount?: number;
+  totalClipsCount?: number;
+}
+
+export interface GenerationUsageStats {
+  model: string;
+  thinkingLevel: GeminiThinkingLevel;
+  apiCalls: number;
+  clipsGenerated: number;
+  durationMs: number;
+  promptTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  avgTokensPerClip: number;
+  avgDurationMsPerClip: number;
+  recordedAt: string;
+}
+
 export interface VideoProject {
   id: string;
   title: string;
@@ -185,6 +258,8 @@ export interface VideoProject {
   stage: PipelineStage;
   stageMessage: string;
   progressPercent: number;
+  pipelineMeta?: PipelineProgressMeta;
+  generationStats?: GenerationUsageStats;
   /** Tracks last completed phase so retries resume without re-ingesting */
   lastCompletedStage?: CompletedPipelineStage;
   isRateLimited?: boolean;
@@ -207,6 +282,7 @@ export interface PipelineEvent {
   stage: PipelineStage;
   stageMessage: string;
   progressPercent: number;
+  pipelineMeta?: PipelineProgressMeta;
   isRateLimited?: boolean;
   errorMessage?: string;
   project?: VideoProject;
@@ -266,6 +342,7 @@ export interface WhatsAppExportPackage {
   hashtags: string[];
   whatsappText: string;
   whatsappUrl: string;
+  youtubeClipUrl?: string;
   hqDownloadUrl: string;
   hqPublicDownloadUrl: string;
   hqFileSizeBytes: number;

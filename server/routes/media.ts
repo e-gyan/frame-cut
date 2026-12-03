@@ -322,7 +322,7 @@ mediaRouter.post('/clips/:clipId/whatsapp-package', async (req, res) => {
       return;
     }
 
-    const { clip } = found;
+    const { project, clip } = found;
     const body = (req.body || {}) as WhatsAppExportRequest;
     const platform = body.platform || clip.recommendedPlatform;
     const copy = clip.socialCopy[platform] || clip.socialCopy[clip.recommendedPlatform];
@@ -338,6 +338,14 @@ mediaRouter.post('/clips/:clipId/whatsapp-package', async (req, res) => {
     const hqDownloadUrl = `/api/media/clips/${encodeURIComponent(clip.id)}/download-hq`;
     const hqPublicDownloadUrl = `${getPublicOrigin(req)}${hqDownloadUrl}`;
 
+    const ytId = project.metadata.youtubeVideoId;
+    const youtubeClipUrl = ytId
+      ? `https://www.youtube.com/embed/${encodeURIComponent(ytId)}?start=${Math.max(
+          0,
+          Math.floor(clip.startSec)
+        )}&end=${Math.max(Math.floor(clip.startSec) + 1, Math.ceil(clip.endSec))}&autoplay=1&rel=0`
+      : undefined;
+
     const messageParts = [
       `*${title}*`,
       '',
@@ -345,6 +353,7 @@ mediaRouter.post('/clips/:clipId/whatsapp-package', async (req, res) => {
       hashtags.length > 0 ? '' : null,
       hashtags.length > 0 ? hashtags.join(' ') : null,
       '',
+      youtubeClipUrl ? `Watch exact YouTube clip: ${youtubeClipUrl}` : null,
       `HD MP4 (with SRT subtitles embedded): ${hqPublicDownloadUrl}`,
     ].filter((part): part is string => part !== null);
 
@@ -358,6 +367,7 @@ mediaRouter.post('/clips/:clipId/whatsapp-package', async (req, res) => {
       hashtags,
       whatsappText,
       whatsappUrl,
+      youtubeClipUrl,
       hqDownloadUrl,
       hqPublicDownloadUrl,
       hqFileSizeBytes: hq.fileSizeBytes,

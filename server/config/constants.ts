@@ -13,7 +13,7 @@ export const PUBLISH_HISTORY_FILE_PATH = path.join(STORAGE_ROOT, 'publish-histor
 
 export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const MAX_REMOTE_VIDEO_BYTES = 450 * 1024 * 1024; // 450 MB
-export const MAX_FFMPEG_CONCURRENCY = 4;
+export const MAX_FFMPEG_CONCURRENCY = 6;
 
 export const SUPPORTED_VIDEO_MIME_TYPES = new Set([
   'video/mp4',

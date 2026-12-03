@@ -5,11 +5,19 @@ import type {
   ClipAspectRatio,
   ClipPreferences,
   ClipTone,
+  GeminiModelId,
+  GeminiThinkingLevel,
   IngestDraft,
   SocialPlatform,
   VideoProject,
 } from '../../shared/types.ts';
-import { MAX_CLIP_DURATION_SECONDS } from '../../shared/types.ts';
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_MODEL_OPTIONS,
+  MAX_CLIP_DURATION_SECONDS,
+  resolveCompatibleThinkingLevel,
+} from '../../shared/types.ts';
 import {
   createTranscriptProject,
   createUrlProject,
@@ -61,6 +69,25 @@ const TONE_OPTIONS: Array<{ id: ClipTone; label: string }> = [
   { id: 'contrarian', label: 'Contrarian' },
 ];
 
+const FOCUS_SUGGESTIONS = [
+  'Key takeaways',
+  'Actionable steps',
+  'Strong hooks',
+  'Memorable quotes',
+  'Q&A highlights',
+];
+
+const THINKING_LEVEL_META: Record<
+  GeminiThinkingLevel,
+  { label: string; hint: string }
+> = {
+  MINIMAL: { label: 'Minimal', hint: 'No thinking · fastest' },
+  LOW: { label: 'Low', hint: 'Quickest · lowest tokens' },
+  MEDIUM: { label: 'Medium', hint: 'Balanced depth & speed' },
+  HIGH: { label: 'High', hint: 'Deeper clip selection' },
+  XHIGH: { label: 'Extra High', hint: 'Maximum reasoning depth' },
+};
+
 function createCleanPreferences(): ClipPreferences {
   return {
     clipCountMode: 'auto',
@@ -71,6 +98,8 @@ function createCleanPreferences(): ClipPreferences {
     tone: undefined,
     tones: [],
     focusPrompt: '',
+    geminiModel: DEFAULT_GEMINI_MODEL,
+    thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
   };
 }
 
@@ -187,9 +216,46 @@ export const IngestPanel: React.FC<IngestPanelProps> = ({
     });
   };
 
+  const selectGeminiModel = (nextModel: GeminiModelId) => {
+    setPreferences((prev) => ({
+      ...prev,
+      geminiModel: nextModel,
+      thinkingLevel: resolveCompatibleThinkingLevel(nextModel, prev.thinkingLevel),
+    }));
+  };
+
+  const selectThinkingLevel = (level: GeminiThinkingLevel) => {
+    setPreferences((prev) => {
+      const activeModel = prev.geminiModel || DEFAULT_GEMINI_MODEL;
+      return {
+        ...prev,
+        thinkingLevel: resolveCompatibleThinkingLevel(activeModel, level),
+      };
+    });
+  };
+
   const handleResetChoices = () => {
     setPreferences(createCleanPreferences());
     onClearDraft?.();
+  };
+
+  const toggleFocusSuggestion = (suggestion: string) => {
+    setPreferences((prev) => {
+      const current = prev.focusPrompt.trim();
+      const lower = current.toLowerCase();
+      const targetLower = suggestion.toLowerCase();
+      if (lower.includes(targetLower)) {
+        const parts = current
+          .split(/[,;\n]+/)
+          .map((s) => s.trim())
+          .filter((s) => s && s.toLowerCase() !== targetLower);
+        return { ...prev, focusPrompt: parts.join(', ') };
+      }
+      return {
+        ...prev,
+        focusPrompt: current ? `${current}, ${suggestion}` : suggestion,
+      };
+    });
   };
 
   const handleFileDrop = (e: React.DragEvent) => {
@@ -269,13 +335,22 @@ export const IngestPanel: React.FC<IngestPanelProps> = ({
   };
 
   const activeTones = preferences.tones || [];
+  const selectedModelId: GeminiModelId = preferences.geminiModel || DEFAULT_GEMINI_MODEL;
+  const selectedModelOption =
+    GEMINI_MODEL_OPTIONS.find((m) => m.id === selectedModelId) || GEMINI_MODEL_OPTIONS[0];
+  const selectedThinkingLevel: GeminiThinkingLevel = resolveCompatibleThinkingLevel(
+    selectedModelId,
+    preferences.thinkingLevel
+  );
   const hasAnyPreferenceChoice = Boolean(
     preferences.maxClipDurationSec ||
       preferences.aspectRatio ||
       activeTones.length > 0 ||
       preferences.targetPlatforms.length > 0 ||
       preferences.focusPrompt.trim() ||
-      preferences.clipCountMode === 'custom'
+      preferences.clipCountMode === 'custom' ||
+      selectedModelId !== DEFAULT_GEMINI_MODEL ||
+      selectedThinkingLevel !== DEFAULT_GEMINI_THINKING_LEVEL
   );
 
   return (
@@ -468,6 +543,57 @@ export const IngestPanel: React.FC<IngestPanelProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Pre-Generation Clip Scope: What the user wants extracted */}
+        <div className="pt-5 border-t border-slate-200 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="focus-prompt"
+              className="text-sm font-semibold text-slate-950"
+            >
+              What do you want from this video?
+            </label>
+            <span className="text-xs text-slate-500">
+              {preferences.focusPrompt.trim()
+                ? 'Clips will stay focused on this'
+                : 'Optional · scopes every clip'}
+            </span>
+          </div>
+
+          <textarea
+            id="focus-prompt"
+            rows={2}
+            value={preferences.focusPrompt}
+            onChange={(e) =>
+              setPreferences((p) => ({ ...p, focusPrompt: e.target.value }))
+            }
+            placeholder="Describe the moments, topics, speakers, or quotes you want (e.g. pricing insights, actionable tips, Q&A answers, or 10:00–25:00)"
+            className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 resize-y"
+          />
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FOCUS_SUGGESTIONS.map((item) => {
+              const active = preferences.focusPrompt
+                .toLowerCase()
+                .includes(item.toLowerCase());
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleFocusSuggestion(item)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-all active:scale-[0.97] cursor-pointer ${
+                    active
+                      ? 'bg-blue-50 text-blue-700 border-blue-300'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  {active ? `✓ ${item}` : `+ ${item}`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Preferences Section — Zero forced pre-selections */}
         <div className="pt-6 border-t border-slate-200 space-y-6">
@@ -678,42 +804,93 @@ export const IngestPanel: React.FC<IngestPanelProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* AI Model & Thinking Level */}
+          <div className="pt-5 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
-              <label
-                htmlFor="focus-prompt"
-                className="block text-sm font-medium text-slate-800 mb-1.5"
-              >
-                Focus direction (optional)
-              </label>
-              <input
-                id="focus-prompt"
-                type="text"
-                value={preferences.focusPrompt}
-                onChange={(e) =>
-                  setPreferences((p) => ({ ...p, focusPrompt: e.target.value }))
-                }
-                placeholder="e.g. Product demos, pricing insights, founder stories"
-                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-sm font-medium text-slate-800">AI model</span>
+                <span className="text-xs text-slate-500 font-mono">
+                  {selectedModelOption.id}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {GEMINI_MODEL_OPTIONS.map((opt) => {
+                  const active = selectedModelId === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => selectGeminiModel(opt.id)}
+                      className={`text-left px-3 py-2 rounded-lg border transition-all active:scale-[0.98] cursor-pointer ${
+                        active
+                          ? 'bg-slate-950 text-white border-slate-950'
+                          : 'bg-white text-slate-800 border-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold leading-tight">
+                        {opt.label}
+                      </div>
+                      <div
+                        className={`text-[11px] mt-0.5 leading-snug ${
+                          active ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.summary}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div>
-              <label
-                htmlFor="project-title"
-                className="block text-sm font-medium text-slate-800 mb-1.5"
-              >
-                Project name (optional)
-              </label>
-              <input
-                id="project-title"
-                type="text"
-                value={titleOverride}
-                onChange={(e) => setTitleOverride(e.target.value)}
-                placeholder="Auto-detected from content"
-                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-sm font-medium text-slate-800">
+                  Thinking level
+                </span>
+                <span className="text-xs text-slate-500">
+                  {THINKING_LEVEL_META[selectedThinkingLevel].hint}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedModelOption.supportedThinkingLevels.map((level) => {
+                  const active = selectedThinkingLevel === level;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => selectThinkingLevel(level)}
+                      className={`px-3 py-2 text-xs font-medium rounded-lg border transition-all active:scale-[0.96] whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-slate-950 text-white border-slate-950'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      {THINKING_LEVEL_META[level].label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="project-title"
+              className="block text-sm font-medium text-slate-800 mb-1.5"
+            >
+              Project name (optional)
+            </label>
+            <input
+              id="project-title"
+              type="text"
+              value={titleOverride}
+              onChange={(e) => setTitleOverride(e.target.value)}
+              placeholder="Auto-detected from content"
+              className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
           </div>
         </div>
 

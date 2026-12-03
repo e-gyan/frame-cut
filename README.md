@@ -24,7 +24,7 @@ FrameCut uses a modular full-stack TypeScript architecture separating PWA fronte
                                         ┌─────────────────────▼──┐    ┌───────▼────────────────┐
                                         │  Fast-Track AI Engine  │    │  FFmpeg Media Engine   │
                                         │  (@google/genai)       │    │  - ffprobe metadata    │
-                                        │  - ThinkingLevel.LOW   │    │  - ultrafast preview   │
+                                        │  - ThinkingLevel.MEDIUM│    │  - ultrafast preview   │
                                         │  - Transcript-first YT │    │  - HQ CRF 18 MP4 +     │
                                         │  - Dynamic Trim Sync   │    │    libass + mov_text   │
                                         │  - Add-More-Clips API  │    │    embedded SRT        │
@@ -39,7 +39,7 @@ FrameCut uses a modular full-stack TypeScript architecture separating PWA fronte
 
 ### Core Capabilities
 1. **Strict 5-Minute Clip Guardrail**: Enforced across UI presets, trim validation, AI schema constraints, REST validation, and FFmpeg encoding (`MAX_CLIP_DURATION_SECONDS = 300`).
-2. **Fast-Track Analysis & Naming**: Parallel YouTube oEmbed + watch-page inspection with timeouts, transcript-first Gemini analysis (`ThinkingLevel.LOW`), 800ms Gemini Files API polling, and 3-way parallel FFmpeg slicing.
+2. **Fast-Track Analysis & Naming**: Parallel YouTube oEmbed + watch-page inspection with timeouts, transcript-first Gemini analysis (`ThinkingLevel.MEDIUM`), 800ms Gemini Files API polling, and parallel FFmpeg slicing.
 3. **Dynamic Trim-to-Transcript Sync**: Adjusting and saving any clip's start or end time immediately re-slices the project's full structured transcript (or runs a fast targeted Gemini window sync) and invalidates cached HQ exports so subtitles stay exact.
 4. **Clean High-Quality `.mp4` with Soft-Embedded `.srt` (`mov_text`)**: Backend renders high-quality H.264 High (`CRF 18`) + AAC `192k` `.mp4` files with **zero captions burned onto video frames**, muxing the `.srt` captions as a selectable default `mov_text` subtitle stream (`-c:s mov_text -disposition:s:0 default`) so standard video players pick them up automatically (plus standalone `.srt` files in Bulk ZIP exports).
 5. **Instant On-Demand Clip Expansion**: Users can request `+1`, `+2`, `+3` new non-overlapping clips (with optional topic focus) or clip a custom timestamp range directly inside the Studio without re-ingesting the source video.
@@ -199,3 +199,30 @@ npm start        # Runs production Express server serving dist/
 | `src/components/ProjectLibrary.tsx` | Redesigned mobile project rows, metadata wrapping, 2-column bulk action buttons, dedicated mobile project action bar, and stacked expanded clip rows so titles and details display cleanly on narrow screens. |
 | `firestore.rules` | Split `get` and `list` rules on user subcollections (`projects`, `channels`, `publishes`) and guarded `resource == null` on owner `get` and `delete` operations so creating new records or deleting local-only records never fails with `Missing or insufficient permissions`. |
 | `src/services/firestoreSync.ts` | Validated user and document IDs against the Firestore rule pattern (`^[a-zA-Z0-9_-]{1,128}$`) before executing cloud save or delete requests. |
+| `shared/types.ts` | Added `PipelineProgressMeta` (live ETA, elapsed start timestamps, discovered clip titles, render counts) on `VideoProject`/`PipelineEvent` and `youtubeClipUrl` on `WhatsAppExportPackage`. |
+| `src/utils/youtube.ts` | Added YouTube video ID resolver and exact-cut URL builders (`start–end` bounded embed link and `youtu.be/?t=` start-time link). |
+| `server/config/constants.ts` | Raised `MAX_FFMPEG_CONCURRENCY` to `6` for faster parallel clip slicing. |
+| `server/services/urlInspector.ts` | Tightened YouTube oEmbed, watch-page, and caption fetch timeouts to accelerate URL ingestion. |
+| `server/services/videoIntelligence.ts` | Elevated user focus scope (`focusPrompt`) to top editorial priority, introduced lean `CLIP_PLAN_FAST_SCHEMA` when local transcripts exist, and streamlined auto social copy to cut output tokens and speed up generation. |
+| `server/services/mediaProcessor.ts` | Added multi-threaded `fastdecode` preview encoding (`-threads 0 -tune fastdecode -crf 24`) and skipped redundant 16:9 preview rescaling. |
+| `server/pipeline/jobOrchestrator.ts` | Added dynamic ETA calculation, live streaming clip title tracking, and per-clip FFmpeg render velocity telemetry across all pipeline SSE updates. |
+| `server/routes/media.ts` | Included exact `start–end` YouTube clip link in WhatsApp export packages for YouTube-sourced projects. |
+| `src/components/IngestPanel.tsx` | Added a prominent pre-generation "What do you want from this video?" scoping textarea with optional quick-focus chips directly beneath the source input. |
+| `src/components/PipelineProgress.tsx` | Upgraded generation progress view with a smooth live time-left countdown, elapsed timer, progressive step cards, active scope banner, and real-time discovered clips feed. |
+| `src/components/SocialSharePanel.tsx` | Added dedicated YouTube cut link sharing panel (exact `start–end` cut vs YouTube app start-time link, one-click Copy/Open, instant WhatsApp link share) and routed social share links to the exact cut URL. |
+| `src/components/ClipList.tsx` | Added one-click Copy exact YouTube cut link button directly on each YouTube clip row. |
+| `src/App.tsx` | Preserved `pipelineMeta` on SSE updates, displayed active clip scope in the Studio header, and passed YouTube video ID to `ClipList`. |
+| `shared/types.ts` | Added `GenerationUsageStats` interface and optional `generationStats` field on `VideoProject` to record model, thinking level, API call count, latency, total tokens, and per-clip averages. |
+| `server/services/geminiClient.ts` | Set `DEFAULT_CLIP_THINKING_LEVEL` to `ThinkingLevel.MEDIUM` on `gemini-4-hydrogen` and instrumented `streamGenerateJson` to capture exact duration and token usage metadata (`prompt`, `thinking`, `output`, `total`). |
+| `server/services/videoIntelligence.ts` | Switched all Gemini generation flows to `ThinkingLevel.MEDIUM`, aggregated `GenerationUsageStats` per generation pass, and removed unused `ThinkingLevel` import. |
+| `server/pipeline/jobOrchestrator.ts` | Persisted `generationStats` onto `VideoProject` across upload, URL, and transcript generation pipelines. |
+| `server/routes/projects.ts` | Captured and persisted `generationStats` returned from on-demand `POST /:id/clips/more` clip expansion calls. |
+| `src/App.tsx` | Added a minimalist post-generation model usage bar with expandable input/thinking/output token and per-clip average breakdown in the Studio view. |
+| `shared/types.ts` | Added `GeminiModelId`, `GeminiThinkingLevel`, `GEMINI_MODEL_OPTIONS` (`gemini-4-hydrogen`, `gemini-3.1-flash-lite`), `resolveCompatibleThinkingLevel`, and optional `geminiModel`/`thinkingLevel` fields on `ClipPreferences`. |
+| `server/services/geminiClient.ts` | Updated `streamGenerateJson` to accept validated per-request `model` and `thinkingLevel` overrides, mapping all 5 SDK thinking levels safely per model. |
+| `server/routes/projects.ts` | Sanitized and validated `geminiModel` and model-compatible `thinkingLevel` inside `sanitizePreferences` across upload, URL, and transcript endpoints. |
+| `server/services/videoIntelligence.ts` | Threaded user-selected `geminiModel` and `thinkingLevel` from project preferences into all video, URL, transcript, trim-sync, clip-expansion, and sentiment calls. |
+| `src/components/IngestPanel.tsx` | Added pre-generation AI Model (`Gemini 4 Flash`, `Gemini 3.1 Flash Lite`) and dynamic Thinking Level controls with automatic compatibility alignment before clicking Generate Clips. |
+| `src/App.tsx` | Added `Minimal` thinking level label support to the Studio post-generation usage summary bar. |
+
+

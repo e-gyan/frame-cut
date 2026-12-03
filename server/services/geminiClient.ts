@@ -1,10 +1,53 @@
 import { GoogleGenAI, ThinkingLevel, type GenerateContentParameters } from '@google/genai';
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_MODEL_OPTIONS,
+  resolveCompatibleThinkingLevel,
+  type GeminiModelId,
+  type GeminiThinkingLevel,
+} from '../../shared/types.ts';
 
 /**
- * Central latest fast Gemini 4 model used across all FrameCut generations
- * (clip discovery, URL/transcript segmentation, trim sync, clip expansion, and sentiment analysis).
+ * Default Gemini model and thinking level used when a request does not specify overrides.
  */
-export const LATEST_FAST_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const LATEST_FAST_GEMINI_MODEL: GeminiModelId = DEFAULT_GEMINI_MODEL;
+export const DEFAULT_CLIP_THINKING_LEVEL: GeminiThinkingLevel = DEFAULT_GEMINI_THINKING_LEVEL;
+
+const ALLOWED_MODELS = new Set<GeminiModelId>(GEMINI_MODEL_OPTIONS.map((m) => m.id));
+
+function resolveSafeModel(requested?: GeminiModelId): GeminiModelId {
+  if (requested && ALLOWED_MODELS.has(requested)) {
+    return requested;
+  }
+  return LATEST_FAST_GEMINI_MODEL;
+}
+
+function toSdkThinkingLevel(level: GeminiThinkingLevel): ThinkingLevel {
+  switch (level) {
+    case 'MINIMAL':
+      return ThinkingLevel.MINIMAL;
+    case 'LOW':
+      return ThinkingLevel.LOW;
+    case 'HIGH':
+      return ThinkingLevel.HIGH;
+    case 'XHIGH':
+      return ThinkingLevel.XHIGH;
+    case 'MEDIUM':
+    default:
+      return ThinkingLevel.MEDIUM;
+  }
+}
+
+export interface GeminiCallUsage {
+  model: string;
+  thinkingLevel: GeminiThinkingLevel;
+  durationMs: number;
+  promptTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
 
 let cachedClient: GoogleGenAI | null = null;
 
@@ -66,35 +109,46 @@ export async function withGeminiRetry<T>(
 }
 
 /**
- * Streams a structured JSON response from the latest fast Gemini 4 model (`gemini-4-hydrogen`)
- * with `ThinkingLevel.LOW` for minimum latency, emitting live text progress as chunks arrive
- * and supporting instant mid-stream cancellation when the user clicks Stop.
+ * Streams a structured JSON response from the selected Gemini model and thinking level
+ * (defaulting to `gemini-4-hydrogen` at `MEDIUM`), emitting live text progress and exact
+ * token/latency usage metrics while supporting instant mid-stream cancellation.
  */
 export async function streamGenerateJson<T>(options: {
   contents: GenerateContentParameters['contents'];
   responseSchema: Record<string, unknown>;
   tools?: NonNullable<GenerateContentParameters['config']>['tools'];
-  thinkingLevel?: ThinkingLevel;
+  model?: GeminiModelId;
+  thinkingLevel?: GeminiThinkingLevel;
   onChunkAccumulated?: (accumulatedText: string) => void;
+  onUsage?: (usage: GeminiCallUsage) => void;
   shouldAbort?: () => boolean;
 }): Promise<T> {
   const ai = getGeminiClient();
+  const resolvedModel = resolveSafeModel(options.model);
+  const resolvedLevel = resolveCompatibleThinkingLevel(resolvedModel, options.thinkingLevel);
+  const sdkThinkingLevel = toSdkThinkingLevel(resolvedLevel);
+  const startedAtMs = Date.now();
 
-  const rawText = await withGeminiRetry(async () => {
+  const { rawText, usage } = await withGeminiRetry(async () => {
     const stream = await ai.models.generateContentStream({
-      model: LATEST_FAST_GEMINI_MODEL,
+      model: resolvedModel,
       contents: options.contents,
       config: {
         ...(options.tools ? { tools: options.tools } : {}),
         responseMimeType: 'application/json',
         responseSchema: options.responseSchema,
         thinkingConfig: {
-          thinkingLevel: options.thinkingLevel ?? ThinkingLevel.LOW,
+          thinkingLevel: sdkThinkingLevel,
         },
       },
     });
 
     let accumulated = '';
+    let promptTokens = 0;
+    let thinkingTokens = 0;
+    let outputTokens = 0;
+    let totalTokens = 0;
+
     for await (const chunk of stream) {
       if (options.shouldAbort?.()) {
         throw new Error('PIPELINE_ABORTED');
@@ -104,9 +158,33 @@ export async function streamGenerateJson<T>(options: {
         accumulated += piece;
         options.onChunkAccumulated?.(accumulated);
       }
+      const meta = chunk.usageMetadata;
+      if (meta) {
+        if (typeof meta.promptTokenCount === 'number') promptTokens = meta.promptTokenCount;
+        if (typeof meta.thoughtsTokenCount === 'number') thinkingTokens = meta.thoughtsTokenCount;
+        if (typeof meta.candidatesTokenCount === 'number') outputTokens = meta.candidatesTokenCount;
+        if (typeof meta.totalTokenCount === 'number') totalTokens = meta.totalTokenCount;
+      }
     }
-    return accumulated;
+
+    const computedTotal =
+      totalTokens > 0 ? totalTokens : promptTokens + thinkingTokens + outputTokens;
+
+    return {
+      rawText: accumulated,
+      usage: {
+        model: resolvedModel,
+        thinkingLevel: resolvedLevel,
+        durationMs: Math.max(1, Date.now() - startedAtMs),
+        promptTokens,
+        thinkingTokens,
+        outputTokens,
+        totalTokens: computedTotal,
+      } satisfies GeminiCallUsage,
+    };
   });
+
+  options.onUsage?.(usage);
 
   const cleaned = rawText
     .trim()

@@ -85,13 +85,13 @@ export async function inspectVideoUrl(rawUrl: string): Promise<InspectedUrlSourc
     let extractedTranscript: string | undefined;
     let extractedTranscriptLines: TranscriptLine[] | undefined;
 
-    // Fetch oEmbed and watch page concurrently for faster URL inspection
+    // Fetch oEmbed and watch page concurrently with tight timeouts for swift URL inspection
     const [oembedResult, pageResult] = await Promise.allSettled([
       fetch(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalWatch)}&format=json`,
         {
           headers: { 'User-Agent': 'FrameCut/1.0' },
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(3500),
         }
       ).then((r) => (r.ok ? r.json() : null)),
       fetch(canonicalWatch, {
@@ -100,7 +100,7 @@ export async function inspectVideoUrl(rawUrl: string): Promise<InspectedUrlSourc
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9',
         },
-        signal: AbortSignal.timeout(5500),
+        signal: AbortSignal.timeout(4500),
       }).then((r) => (r.ok ? r.text() : null)),
     ]);
 
@@ -133,7 +133,7 @@ export async function inspectVideoUrl(rawUrl: string): Promise<InspectedUrlSourc
             tracks.find((t) => t.languageCode?.startsWith('en')) || tracks[0];
           if (preferred?.baseUrl) {
             const xmlRes = await fetch(preferred.baseUrl, {
-              signal: AbortSignal.timeout(4500),
+              signal: AbortSignal.timeout(3500),
             });
             if (xmlRes.ok) {
               const xml = await xmlRes.text();

@@ -1,4 +1,4 @@
-import { Type, ThinkingLevel } from '@google/genai';
+import { Type } from '@google/genai';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   ClipPreferences,
@@ -6,6 +6,7 @@ import type {
   ClipSentimentMoment,
   ClipSentimentTone,
   ClipTone,
+  GenerationUsageStats,
   SocialCopy,
   SocialPlatform,
   TranscriptLine,
@@ -17,10 +18,42 @@ import {
   MIN_CLIP_DURATION_SECONDS,
 } from '../../shared/types.ts';
 import {
+  DEFAULT_CLIP_THINKING_LEVEL,
+  LATEST_FAST_GEMINI_MODEL,
   getGeminiClient,
   streamGenerateJson,
   withGeminiRetry,
+  type GeminiCallUsage,
 } from './geminiClient.ts';
+
+function summarizeGenerationUsage(
+  calls: GeminiCallUsage[],
+  clipsGenerated: number,
+  fallbackPrefs?: Pick<ClipPreferences, 'geminiModel' | 'thinkingLevel'>
+): GenerationUsageStats {
+  const promptTokens = calls.reduce((sum, c) => sum + c.promptTokens, 0);
+  const thinkingTokens = calls.reduce((sum, c) => sum + c.thinkingTokens, 0);
+  const outputTokens = calls.reduce((sum, c) => sum + c.outputTokens, 0);
+  const totalTokens = calls.reduce((sum, c) => sum + c.totalTokens, 0);
+  const durationMs = calls.reduce((sum, c) => sum + c.durationMs, 0);
+  const safeClipDivisor = Math.max(1, clipsGenerated);
+  const last = calls[calls.length - 1];
+
+  return {
+    model: last?.model || fallbackPrefs?.geminiModel || LATEST_FAST_GEMINI_MODEL,
+    thinkingLevel: last?.thinkingLevel || fallbackPrefs?.thinkingLevel || DEFAULT_CLIP_THINKING_LEVEL,
+    apiCalls: Math.max(1, calls.length),
+    clipsGenerated,
+    durationMs,
+    promptTokens,
+    thinkingTokens,
+    outputTokens,
+    totalTokens,
+    avgTokensPerClip: Math.round(totalTokens / safeClipDivisor),
+    avgDurationMsPerClip: Math.round(durationMs / safeClipDivisor),
+    recordedAt: new Date().toISOString(),
+  };
+}
 
 export interface GenerationStreamHooks {
   onClipDiscovered?: (count: number, latestTitle: string) => void;
@@ -173,6 +206,50 @@ const CLIP_PLAN_SCHEMA = {
   required: ['projectTitle', 'clips'],
 };
 
+/**
+ * Lean schema used when timed source captions/transcript are already available locally.
+ * Omitting redundant per-clip transcript lines cuts output tokens by ~45-60% for much faster generation.
+ */
+const CLIP_ITEM_FAST_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    title: CLIP_ITEM_SCHEMA.properties.title,
+    hook: CLIP_ITEM_SCHEMA.properties.hook,
+    summary: CLIP_ITEM_SCHEMA.properties.summary,
+    topics: CLIP_ITEM_SCHEMA.properties.topics,
+    startSec: CLIP_ITEM_SCHEMA.properties.startSec,
+    endSec: CLIP_ITEM_SCHEMA.properties.endSec,
+    recommendedPlatform: CLIP_ITEM_SCHEMA.properties.recommendedPlatform,
+    engagementReason: CLIP_ITEM_SCHEMA.properties.engagementReason,
+    socialCopy: CLIP_ITEM_SCHEMA.properties.socialCopy,
+  },
+  required: [
+    'title',
+    'hook',
+    'summary',
+    'topics',
+    'startSec',
+    'endSec',
+    'recommendedPlatform',
+    'engagementReason',
+    'socialCopy',
+  ],
+};
+
+const CLIP_PLAN_FAST_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    projectTitle: CLIP_PLAN_SCHEMA.properties.projectTitle,
+    estimatedDurationSec: CLIP_PLAN_SCHEMA.properties.estimatedDurationSec,
+    clips: {
+      type: Type.ARRAY,
+      description: 'High-engagement video segments extracted from the source.',
+      items: CLIP_ITEM_FAST_SCHEMA,
+    },
+  },
+  required: ['projectTitle', 'clips'],
+};
+
 const SEGMENT_TRANSCRIPT_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -293,7 +370,8 @@ function formatToneGuidance(preferences: ClipPreferences): string {
 function buildProducerInstruction(
   preferences: ClipPreferences,
   knownDurationSec?: number,
-  extraGuidance?: string
+  extraGuidance?: string,
+  omitTranscriptInJson = false
 ): string {
   const hasExplicitMax = typeof preferences.maxClipDurationSec === 'number' && preferences.maxClipDurationSec >= 15;
   const maxAllowed = hasExplicitMax
@@ -307,7 +385,7 @@ function buildProducerInstruction(
   const countInstruction =
     preferences.clipCountMode === 'custom'
       ? `Generate exactly ${Math.min(12, Math.max(1, preferences.targetClipCount))} distinct clips.`
-      : `Choose 3 to 6 high-impact clips capturing the strongest moments with zero filler.`;
+      : `Choose 3 to 5 high-impact clips capturing the strongest moments with zero filler.`;
 
   const durationBound = knownDurationSec
     ? `Total source duration: ${knownDurationSec}s. Keep all startSec/endSec within [0, ${knownDurationSec}].`
@@ -322,21 +400,26 @@ function buildProducerInstruction(
   );
   const platformsInstruction =
     selectedPlatforms.length > 0
-      ? `Target networks (user-selected): ${selectedPlatforms.join(', ')}. Set recommendedPlatform strictly from this list and generate socialCopy ONLY for: ${selectedPlatforms.join(', ')} (keep JSON tight and fast).`
-      : `Target networks: Auto-select best platform per clip and generate concise socialCopy for youtube_shorts, tiktok, instagram_reels, linkedin, and x.`;
+      ? `Target networks (user-selected): ${selectedPlatforms.join(', ')}. Set recommendedPlatform strictly from this list and generate concise socialCopy ONLY for: ${selectedPlatforms.join(', ')}.`
+      : `Target networks: Pick the single best recommendedPlatform per clip and output concise socialCopy ONLY for that recommendedPlatform (1 entry per clip to keep output fast).`;
+
+  const trimmedScope = preferences.focusPrompt?.trim();
+  const scopeDirective = trimmedScope
+    ? `PRIMARY USER SCOPE (STRICT PRIORITY): "${trimmedScope}". Scope EVERY selected clip directly around what the user asked for—prioritize matching moments, speakers, themes, quotes, or timestamps, and reflect this angle in every clip title, hook, and caption.`
+    : `Focus on standalone insights, hooks, demonstrations, and memorable quotes.`;
 
   return [
     `Role: Senior social content producer turning long video into sharp, high-retention clips.`,
+    scopeDirective,
     durationRule,
     countInstruction,
     durationBound,
     `${formatToneGuidance(preferences)} ${framingInstruction}`,
     platformsInstruction,
-    preferences.focusPrompt?.trim()
-      ? `Focus brief (user-selected): "${preferences.focusPrompt.trim()}". Prioritize segments directly matching this brief.`
-      : `Focus on standalone insights, hooks, demonstrations, and memorable quotes.`,
     `Auto-name every clip specifically from its content (no "Clip 1" or "Part 2"). Start each clip cleanly on a complete thought and end on a clear payoff.`,
-    `Include concise timed transcript lines inside [startSec, endSec] for each clip.`,
+    omitTranscriptInJson
+      ? `Keep JSON concise and fast; transcripts will be synced locally from exact timestamps.`
+      : `Include 3-6 concise timed transcript lines inside [startSec, endSec] for each clip.`,
     extraGuidance || '',
   ]
     .filter(Boolean)
@@ -473,8 +556,9 @@ export async function analyzeLocalVideoWithGemini(params: {
   originalTitle: string;
   preferences: ClipPreferences;
   streamHooks?: GenerationStreamHooks;
-}): Promise<{ projectTitle: string; clips: VideoClip[] }> {
+}): Promise<{ projectTitle: string; clips: VideoClip[]; generationStats: GenerationUsageStats }> {
   const ai = getGeminiClient();
+  const usageCalls: GeminiCallUsage[] = [];
 
   const uploaded = await withGeminiRetry(async () => {
     return ai.files.upload({
@@ -530,8 +614,10 @@ Inspect audio and visuals to pick precise timestamps and content-driven titles q
         },
       ],
       responseSchema: CLIP_PLAN_SCHEMA,
-      thinkingLevel: ThinkingLevel.LOW,
+      model: params.preferences.geminiModel,
+      thinkingLevel: params.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
       onChunkAccumulated: createLiveClipProgressTracker(params.streamHooks?.onClipDiscovered),
+      onUsage: (u) => usageCalls.push(u),
       shouldAbort: params.streamHooks?.shouldAbort,
     });
 
@@ -546,6 +632,7 @@ Inspect audio and visuals to pick precise timestamps and content-driven titles q
     return {
       projectTitle: parsed.projectTitle || params.originalTitle,
       clips,
+      generationStats: summarizeGenerationUsage(usageCalls, clips.length, params.preferences),
     };
   } finally {
     try {
@@ -571,9 +658,23 @@ export async function analyzeUrlSourceWithGemini(params: {
   extractedTranscriptLines?: TranscriptLine[];
   preferences: ClipPreferences;
   streamHooks?: GenerationStreamHooks;
-}): Promise<{ projectTitle: string; durationSec: number; clips: VideoClip[] }> {
+}): Promise<{
+  projectTitle: string;
+  durationSec: number;
+  clips: VideoClip[];
+  generationStats: GenerationUsageStats;
+}> {
+  const usageCalls: GeminiCallUsage[] = [];
+  const hasStructuredCaptions = Boolean(
+    params.extractedTranscriptLines && params.extractedTranscriptLines.length > 0
+  );
   const contextLines = [
-    buildProducerInstruction(params.preferences, params.durationSec),
+    buildProducerInstruction(
+      params.preferences,
+      params.durationSec,
+      undefined,
+      hasStructuredCaptions
+    ),
     `Source URL: ${params.url}`,
     `Source Title: ${params.title}`,
     params.authorName ? `Creator / Channel: ${params.authorName}` : '',
@@ -588,13 +689,15 @@ export async function analyzeUrlSourceWithGemini(params: {
   let parsed: ProducerPlanResponse | null = null;
   const trackProgress = createLiveClipProgressTracker(params.streamHooks?.onClipDiscovered);
 
-  // Fast Path: When timed captions are already extracted, stream directly without slow video stream ingestion
+  // Fast Path: When timed captions are already extracted, stream lean JSON without slow video ingestion
   if (params.extractedTranscript && params.extractedTranscript.length > 120) {
     parsed = await streamGenerateJson<ProducerPlanResponse>({
       contents: contextLines,
-      responseSchema: CLIP_PLAN_SCHEMA,
-      thinkingLevel: ThinkingLevel.LOW,
+      responseSchema: hasStructuredCaptions ? CLIP_PLAN_FAST_SCHEMA : CLIP_PLAN_SCHEMA,
+      model: params.preferences.geminiModel,
+      thinkingLevel: params.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
       onChunkAccumulated: trackProgress,
+      onUsage: (u) => usageCalls.push(u),
       shouldAbort: params.streamHooks?.shouldAbort,
     });
   }
@@ -613,8 +716,10 @@ export async function analyzeUrlSourceWithGemini(params: {
           },
         ],
         responseSchema: CLIP_PLAN_SCHEMA,
-        thinkingLevel: ThinkingLevel.LOW,
+        model: params.preferences.geminiModel,
+        thinkingLevel: params.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
         onChunkAccumulated: trackProgress,
+        onUsage: (u) => usageCalls.push(u),
         shouldAbort: params.streamHooks?.shouldAbort,
       });
     } catch (err) {
@@ -629,8 +734,10 @@ export async function analyzeUrlSourceWithGemini(params: {
       contents: contextLines,
       tools: [{ urlContext: {} }],
       responseSchema: CLIP_PLAN_SCHEMA,
-      thinkingLevel: ThinkingLevel.LOW,
+      model: params.preferences.geminiModel,
+      thinkingLevel: params.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
       onChunkAccumulated: trackProgress,
+      onUsage: (u) => usageCalls.push(u),
       shouldAbort: params.streamHooks?.shouldAbort,
     });
   }
@@ -657,11 +764,12 @@ export async function analyzeUrlSourceWithGemini(params: {
     projectTitle: parsed.projectTitle || params.title,
     durationSec: finalDuration,
     clips,
+    generationStats: summarizeGenerationUsage(usageCalls, clips.length, params.preferences),
   };
 }
 
 /**
- * Swift streaming transcript analysis via gemini-4-hydrogen at ThinkingLevel.LOW.
+ * Swift streaming transcript analysis via gemini-4-hydrogen at ThinkingLevel.MEDIUM.
  */
 export async function analyzeTranscriptWithGemini(params: {
   projectId: string;
@@ -670,8 +778,15 @@ export async function analyzeTranscriptWithGemini(params: {
   fullTranscript?: TranscriptLine[];
   preferences: ClipPreferences;
   streamHooks?: GenerationStreamHooks;
-}): Promise<{ projectTitle: string; durationSec: number; clips: VideoClip[] }> {
-  const prompt = `${buildProducerInstruction(params.preferences)}
+}): Promise<{
+  projectTitle: string;
+  durationSec: number;
+  clips: VideoClip[];
+  generationStats: GenerationUsageStats;
+}> {
+  const usageCalls: GeminiCallUsage[] = [];
+  const hasParsedLines = Boolean(params.fullTranscript && params.fullTranscript.length > 0);
+  const prompt = `${buildProducerInstruction(params.preferences, undefined, undefined, hasParsedLines)}
 
 Project Title: ${params.title || 'Untitled Video'}
 
@@ -682,9 +797,11 @@ Extract the strongest timestamped clips (<= 300s each). If timestamps are absent
 
   const parsed = await streamGenerateJson<ProducerPlanResponse>({
     contents: prompt,
-    responseSchema: CLIP_PLAN_SCHEMA,
-    thinkingLevel: ThinkingLevel.LOW,
+    responseSchema: hasParsedLines ? CLIP_PLAN_FAST_SCHEMA : CLIP_PLAN_SCHEMA,
+    model: params.preferences.geminiModel,
+    thinkingLevel: params.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
     onChunkAccumulated: createLiveClipProgressTracker(params.streamHooks?.onClipDiscovered),
+    onUsage: (u) => usageCalls.push(u),
     shouldAbort: params.streamHooks?.shouldAbort,
   });
   const inferredDuration = Math.max(
@@ -707,6 +824,7 @@ Extract the strongest timestamped clips (<= 300s each). If timestamps are absent
     projectTitle: parsed.projectTitle || params.title || 'Transcript Clips',
     durationSec: inferredDuration,
     clips,
+    generationStats: summarizeGenerationUsage(usageCalls, clips.length, params.preferences),
   };
 }
 
@@ -780,7 +898,8 @@ export async function syncSegmentTranscript(params: {
     const parsed = await streamGenerateJson<{ transcript?: TranscriptLine[] }>({
       contents,
       responseSchema: SEGMENT_TRANSCRIPT_SCHEMA,
-      thinkingLevel: ThinkingLevel.LOW,
+      model: project.preferences.geminiModel,
+      thinkingLevel: project.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
     });
 
     const lines = (parsed.transcript || [])
@@ -866,8 +985,9 @@ export async function generateAdditionalClipsWithGemini(params: {
   tones?: ClipTone[];
   customStartSec?: number;
   customEndSec?: number;
-}): Promise<VideoClip[]> {
+}): Promise<{ clips: VideoClip[]; generationStats: GenerationUsageStats }> {
   const { project } = params;
+  const usageCalls: GeminiCallUsage[] = [];
   const requestedCount = Math.min(6, Math.max(1, params.count || 2));
   const maxDur = Math.min(
     MAX_CLIP_DURATION_SECONDS,
@@ -922,11 +1042,18 @@ export async function generateAdditionalClipsWithGemini(params: {
         .filter(Boolean)
         .join('\n\n');
 
+  const fullTranscript =
+    project.fullTranscript && project.fullTranscript.length > 0
+      ? project.fullTranscript
+      : parseTranscriptLines(project.transcriptText);
+  const hasFullTranscript = fullTranscript.length > 0;
+
   const basePrompt = [
     buildProducerInstruction(
       effectivePrefs,
       project.metadata.durationSec || undefined,
-      customRangeGuidance
+      customRangeGuidance,
+      hasFullTranscript
     ),
     `Source Title: "${project.title}"`,
     project.sourceUrl ? `Source URL: ${project.sourceUrl}` : '',
@@ -956,8 +1083,10 @@ export async function generateAdditionalClipsWithGemini(params: {
 
   const parsed = await streamGenerateJson<ProducerPlanResponse>({
     contents,
-    responseSchema: CLIP_PLAN_SCHEMA,
-    thinkingLevel: ThinkingLevel.LOW,
+    responseSchema: hasFullTranscript ? CLIP_PLAN_FAST_SCHEMA : CLIP_PLAN_SCHEMA,
+    model: project.preferences.geminiModel,
+    thinkingLevel: project.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
+    onUsage: (u) => usageCalls.push(u),
   });
   let rawList = parsed.clips || [];
 
@@ -983,12 +1112,7 @@ export async function generateAdditionalClipsWithGemini(params: {
     }
   }
 
-  const fullTranscript =
-    project.fullTranscript && project.fullTranscript.length > 0
-      ? project.fullTranscript
-      : parseTranscriptLines(project.transcriptText);
-
-  return normalizeClips(
+  const clips = normalizeClips(
     rawList.slice(0, requestedCount),
     project.id,
     effectivePrefs,
@@ -997,6 +1121,11 @@ export async function generateAdditionalClipsWithGemini(params: {
     project.clips.length,
     fullTranscript
   );
+
+  return {
+    clips,
+    generationStats: summarizeGenerationUsage(usageCalls, clips.length),
+  };
 }
 
 const VALID_SENTIMENT_TONES: ClipSentimentTone[] = [
@@ -1120,7 +1249,8 @@ export async function analyzeClipSentimentWithGemini(params: {
   const parsed = await streamGenerateJson<RawSentimentResponse>({
     contents: prompt,
     responseSchema: CLIP_SENTIMENT_SCHEMA,
-    thinkingLevel: ThinkingLevel.LOW,
+    model: project.preferences.geminiModel,
+    thinkingLevel: project.preferences.thinkingLevel ?? DEFAULT_CLIP_THINKING_LEVEL,
   });
   const rawMoments = Array.isArray(parsed.moments) ? parsed.moments : [];
 

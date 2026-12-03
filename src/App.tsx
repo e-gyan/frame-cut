@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { CloudUpload, FolderOpen, Loader2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, CloudUpload, FolderOpen, Loader2 } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import type {
   AddMoreClipsRequest,
@@ -45,6 +45,7 @@ import {
   subscribeGoogleAuth,
 } from './services/googleAuth.ts';
 import { formatDurationLabel } from './utils/time.ts';
+import { resolveProjectYouTubeVideoId } from './utils/youtube.ts';
 
 function buildDraftFromProject(project: VideoProject): IngestDraft {
   return {
@@ -114,6 +115,7 @@ export default function App() {
   const [syncingProjectDrive, setSyncingProjectDrive] = useState(false);
   const [driveHeaderNotice, setDriveHeaderNotice] = useState<string | null>(null);
   const [confirmProjectDriveOverwrite, setConfirmProjectDriveOverwrite] = useState(false);
+  const [showUsageDetails, setShowUsageDetails] = useState(false);
 
   const projects = useMemo(
     () => mergeLocalAndCloudProjects(localProjects, cloudProjects),
@@ -218,6 +220,7 @@ export default function App() {
                 stage: event.stage,
                 stageMessage: event.stageMessage,
                 progressPercent: event.progressPercent,
+                pipelineMeta: event.pipelineMeta ?? prev.pipelineMeta,
                 isRateLimited: event.isRateLimited,
                 errorMessage: event.errorMessage,
               }
@@ -554,6 +557,9 @@ export default function App() {
                             {currentProject.preferences.maxClipDurationSec
                               ? ` · Max ${formatDurationLabel(currentProject.preferences.maxClipDurationSec)} per clip`
                               : ' · Auto-adapted pacing'}
+                            {currentProject.preferences.focusPrompt?.trim()
+                              ? ` · Scoped: ${currentProject.preferences.focusPrompt.trim()}`
+                              : ''}
                           </p>
                         </div>
 
@@ -609,6 +615,105 @@ export default function App() {
                         </div>
                       </div>
 
+                      {currentProject.generationStats && (() => {
+                        const stats = currentProject.generationStats;
+                        const thinkingLabel =
+                          stats.thinkingLevel === 'MINIMAL'
+                            ? 'Minimal'
+                            : stats.thinkingLevel === 'LOW'
+                              ? 'Low'
+                              : stats.thinkingLevel === 'MEDIUM'
+                                ? 'Medium'
+                                : stats.thinkingLevel === 'HIGH'
+                                  ? 'High'
+                                  : stats.thinkingLevel === 'XHIGH'
+                                    ? 'Extra High'
+                                    : stats.thinkingLevel;
+                        const totalSec = (stats.durationMs / 1000).toFixed(1);
+                        const avgSec = (stats.avgDurationMsPerClip / 1000).toFixed(1);
+                        return (
+                          <div className="px-3.5 py-2.5 bg-slate-50/90 border border-slate-200/90 rounded-lg text-xs text-slate-600">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+                                <span className="font-medium text-slate-900">
+                                  {stats.model}
+                                </span>
+                                <span className="text-slate-300">·</span>
+                                <span>{thinkingLabel} thinking</span>
+                                <span className="text-slate-300">·</span>
+                                <span>
+                                  {stats.apiCalls} {stats.apiCalls === 1 ? 'call' : 'calls'}
+                                </span>
+                                <span className="text-slate-300">·</span>
+                                <span>{totalSec}s</span>
+                                <span className="text-slate-300">·</span>
+                                <span className="font-medium text-slate-800">
+                                  {stats.totalTokens.toLocaleString()} tokens
+                                </span>
+                                <span className="text-slate-500">
+                                  (~{stats.avgTokensPerClip.toLocaleString()}/clip · ~{avgSec}s/clip)
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => setShowUsageDetails((prev) => !prev)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer shrink-0"
+                              >
+                                {showUsageDetails ? 'Hide details' : 'Token breakdown'}
+                                {showUsageDetails ? (
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+
+                            {showUsageDetails && (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2.5 mt-2.5 border-t border-slate-200/80 tabular-nums">
+                                <div>
+                                  <p className="text-[11px] text-slate-500">Avg per clip</p>
+                                  <p className="font-semibold text-slate-900 mt-0.5">
+                                    ~{stats.avgTokensPerClip.toLocaleString()} tokens
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    ~{avgSec}s across {stats.clipsGenerated}{' '}
+                                    {stats.clipsGenerated === 1 ? 'clip' : 'clips'}
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[11px] text-slate-500">Input tokens</p>
+                                  <p className="font-semibold text-slate-900 mt-0.5">
+                                    {stats.promptTokens.toLocaleString()}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    Prompt & source context
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[11px] text-slate-500">Thinking tokens</p>
+                                  <p className="font-semibold text-slate-900 mt-0.5">
+                                    {stats.thinkingTokens.toLocaleString()}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {thinkingLabel} reasoning pass
+                                  </p>
+                                </div>
+                                <div>
+                                  <p className="text-[11px] text-slate-500">Output tokens</p>
+                                  <p className="font-semibold text-slate-900 mt-0.5">
+                                    {stats.outputTokens.toLocaleString()}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    Clips, captions & copy
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {driveHeaderNotice && (
                         <div className="px-3.5 py-2.5 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded-lg">
                           {driveHeaderNotice}
@@ -622,6 +727,7 @@ export default function App() {
                               clips={currentProject.clips}
                               activeClipId={activeClip.id}
                               fallbackThumbnailUrl={currentProject.metadata.thumbnailUrl}
+                              youtubeVideoId={resolveProjectYouTubeVideoId(currentProject)}
                               onSelectClip={setActiveClipId}
                               onRequestMoreClips={handleRequestMoreClips}
                             />
